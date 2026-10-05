@@ -1,0 +1,10 @@
+* text=auto
+
+# Make and sh both choke on carriage returns, so these stay LF on every
+# platform regardless of the local core.autocrlf setting.
+Makefile  text eol=lf
+*.sh      text eol=lf
+
+# Binary fixture. Converting line endings inside a packet capture would corrupt
+# it, which is a confusing way to find out about core.autocrlf.
+*.pcap    binary
