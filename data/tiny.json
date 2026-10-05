@@ -1,0 +1,58 @@
+{
+  "books": {
+    "AAPL": {
+      "ask_levels": 4,
+      "best_ask_price": 930500,
+      "best_ask_size": 3400,
+      "best_bid_price": 930400,
+      "best_bid_size": 2400,
+      "bid_levels": 5,
+      "trade_count": 15,
+      "traded_shares": 7700
+    },
+    "MSFT": {
+      "ask_levels": 6,
+      "best_ask_price": 3247200,
+      "best_ask_size": 5100,
+      "best_bid_price": 3247100,
+      "best_bid_size": 3400,
+      "bid_levels": 4,
+      "trade_count": 13,
+      "traded_shares": 6400
+    }
+  },
+  "channel_id": 1,
+  "dst_ip": "233.215.21.4",
+  "dst_port": 10378,
+  "duplicate_count": 0,
+  "duplicate_messages_by_type": {},
+  "duplicates": [],
+  "first_sequence_number": 1,
+  "gap_count": 0,
+  "gaps": [],
+  "heartbeats": 0,
+  "last_sequence_number": 200,
+  "link_type": 1,
+  "messages_by_type": {
+    "price_level_update": 160,
+    "security_directory": 4,
+    "system_event": 2,
+    "trade_report": 28,
+    "trading_status": 6
+  },
+  "msgs_per_segment": 3,
+  "nanosecond_timestamps": false,
+  "price_units_per_dollar": 10000,
+  "protocol_id": 32772,
+  "seed": 1,
+  "session_id": 1589972993,
+  "symbols": [
+    "AAPL",
+    "MSFT"
+  ],
+  "total_messages": 200,
+  "total_messages_lost": 0,
+  "total_packets": 67,
+  "total_segments": 67,
+  "truncated_last_segment": false
+}
