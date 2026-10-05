@@ -142,9 +142,12 @@ stays dependency free:
 Beyond the unit tests, `tools/make_pcap.py` writes a manifest describing the
 exact state the capture should produce: final best bid and ask per symbol, level
 counts, trade counts, injected gaps, duplicate segments. `tools/verify_run.py`
-replays the capture and asserts the handler's output matches it. That is a check
-across a language boundary against a book built while the packets were written
-rather than by reading them back.
+replays the capture and asserts the handler's output matches it.
+
+That check is worth more than it looks. The generator tracked the book while it
+was writing the packets. The handler rebuilt the book by reading those packets
+back. Different language, different code path, and the two have to agree
+exactly.
 
 `tools/matrix.sh` runs that end to end across ten capture shapes: both timestamp
 resolutions, both link types, one message per segment up to twenty, dense gaps
