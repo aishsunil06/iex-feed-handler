@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <functional>
+#include <utility>
 
 namespace iexfh {
 
@@ -149,6 +150,32 @@ std::vector<Symbol> BookManager::symbols() const {
         return std::memcmp(a.bytes, b.bytes, 8) < 0;
     });
     return out;
+}
+
+bool BookManager::absorb(BookManager& other) {
+    if (&other == this) return true;
+
+    // Check every symbol before moving anything. A symbol in both managers
+    // means the shard routing sent one symbol to two threads, so the two books
+    // are each missing half the updates and neither is the right answer.
+    // Bailing out with both managers untouched keeps that bug visible instead
+    // of producing a book that looks plausible.
+    for (const auto& kv : other.books_) {
+        if (books_.find(kv.first) != books_.end()) return false;
+    }
+
+    for (auto& kv : other.books_) {
+        books_.emplace(kv.first, std::move(kv.second));
+    }
+    updates_applied_ += other.updates_applied_;
+    trades_seen_ += other.trades_seen_;
+    crossed_observed_ += other.crossed_observed_;
+
+    other.books_.clear();
+    other.updates_applied_ = 0;
+    other.trades_seen_ = 0;
+    other.crossed_observed_ = 0;
+    return true;
 }
 
 void BookManager::halt(const Symbol& symbol) {

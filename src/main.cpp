@@ -9,6 +9,7 @@
 #include "iexfh/deep.hpp"
 #include "iexfh/book.hpp"
 #include "iexfh/stats.hpp"
+#include "iexfh/pipeline.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,10 @@ struct Options {
     int repeat = 1;
     bool json = false;
     bool quiet = false;
+    bool threaded = false;
+    std::size_t ring = 1024;
+    std::size_t batch = 0;
+    std::size_t shards = 0;
     std::vector<std::string> symbol_filter;
 };
 
@@ -38,6 +43,10 @@ void print_usage() {
         "  --pcap FILE      libpcap capture of IEX-TP/DEEP traffic (required)\n"
         "  --depth N        book levels to print per side (default 5)\n"
         "  --repeat N       replay the in-memory capture N times, for throughput\n"
+        "  --threaded       two threads, one segment per handoff (the slow baseline)\n"
+        "  --batch N        two threads, N segments per handoff\n"
+        "  --shards N       book sharded by symbol across N decoder threads\n"
+        "  --ring N         queue slots per thread pair (default 1024)\n"
         "  --symbols CSV    restrict the printed book to these symbols\n"
         "  --json           emit a machine-readable summary instead of a report\n"
         "  --quiet          summary only, no per-symbol book\n");
@@ -85,6 +94,23 @@ bool parse_options(int argc, char** argv, Options& opts) {
             const char* v = next("--symbols");
             if (!v) return false;
             opts.symbol_filter = split_csv(v);
+        } else if (arg == "--threaded") {
+            opts.threaded = true;
+        } else if (arg == "--batch") {
+            const char* v = next("--batch");
+            if (!v) return false;
+            opts.batch = static_cast<std::size_t>(std::strtoul(v, nullptr, 10));
+            if (opts.batch < 1) opts.batch = 1;
+        } else if (arg == "--shards") {
+            const char* v = next("--shards");
+            if (!v) return false;
+            opts.shards = static_cast<std::size_t>(std::strtoul(v, nullptr, 10));
+            if (opts.shards < 1) opts.shards = 1;
+        } else if (arg == "--ring") {
+            const char* v = next("--ring");
+            if (!v) return false;
+            opts.ring = static_cast<std::size_t>(std::strtoul(v, nullptr, 10));
+            if (opts.ring < 2) opts.ring = 2;
         } else if (arg == "--json") {
             opts.json = true;
         } else if (arg == "--quiet") {
@@ -188,6 +214,88 @@ ClockProbe measure_clock(int samples) {
     probe.overhead_ns = overhead.percentile(0.50);
     probe.tick_ns = smallest_nonzero;
     return probe;
+}
+
+// Threading is supposed to buy throughput, not a different answer. The test
+// suite asserts this, but checking it again at runtime on whatever capture the
+// user actually passed costs one extra pass and is worth having.
+bool books_match(const BookManager& a, const BookManager& b) {
+    if (a.symbol_count() != b.symbol_count()) return false;
+    if (a.updates_applied() != b.updates_applied()) return false;
+    if (a.trades_seen() != b.trades_seen()) return false;
+    std::vector<Symbol> syms = a.symbols();
+    if (syms != b.symbols()) return false;
+    for (const Symbol& sym : syms) {
+        const OrderBook* left = a.find(sym);
+        const OrderBook* right = b.find(sym);
+        if (!left || !right) return false;
+        if (left->bid_levels() != right->bid_levels()) return false;
+        if (left->ask_levels() != right->ask_levels()) return false;
+        Level la, lb;
+        const bool have_a = left->best_bid(la);
+        const bool have_b = right->best_bid(lb);
+        if (have_a != have_b) return false;
+        if (have_a && (la.price != lb.price || la.size != lb.size)) return false;
+        const bool ask_a = left->best_ask(la);
+        const bool ask_b = right->best_ask(lb);
+        if (ask_a != ask_b) return false;
+        if (ask_a && (la.price != lb.price || la.size != lb.size)) return false;
+    }
+    return true;
+}
+
+void print_pipeline(const Options& opts, const PipelineStats& pipe,
+                    bool matched, double single_threaded_rate,
+                    const ShardedStats* sharded) {
+    if (sharded) {
+        std::printf("\nsymbol-sharded pipeline\n");
+        std::printf("  %zu decoder threads, ring %zu slots\n",
+                    sharded->shard_count, opts.ring);
+    } else if (opts.batch > 0) {
+        std::printf("\nreader/decoder pipeline, batched\n");
+        std::printf("  %zu segments per handoff, ring %zu slots\n", opts.batch,
+                    opts.ring);
+    } else {
+        std::printf("\nreader/decoder pipeline, one segment per handoff\n");
+        std::printf("  ring %zu slots\n", opts.ring);
+    }
+    std::printf("  %.0f msg/s", pipe.messages_per_second());
+    if (single_threaded_rate > 0.0) {
+        std::printf("  (%.2fx single-threaded)",
+                    pipe.messages_per_second() / single_threaded_rate);
+    }
+    std::printf("\n");
+    if (sharded) {
+        std::printf("  messages per shard:");
+        for (std::uint64_t n : sharded->per_shard_messages) {
+            std::printf(" %llu", static_cast<unsigned long long>(n));
+        }
+        std::printf("\n  worst shard carries %.3fx the mean, which caps the\n"
+                    "  best possible speedup at %.2fx no matter the core count\n",
+                    sharded->worst_shard_imbalance(),
+                    sharded->worst_shard_imbalance() > 0.0
+                        ? static_cast<double>(sharded->shard_count) /
+                              sharded->worst_shard_imbalance()
+                        : 0.0);
+    }
+    // These counts are not comparable between the one-per-handoff pipeline and
+    // the other two. The first yields after a single failed push, so its count
+    // is roughly a syscall count. The others spin a bounded number of times
+    // before yielding, so every retry counts and the totals run far higher for
+    // the same work. What matters is the ratio between the two, which says
+    // which side is behind.
+    std::printf("  reader stalled %llu times (ring full, decoders behind)\n",
+                static_cast<unsigned long long>(pipe.producer_stalls));
+    std::printf("  decoders stalled %llu times (ring empty, reader behind)\n",
+                static_cast<unsigned long long>(pipe.consumer_stalls));
+    if (pipe.handoff.count() > 0) {
+        std::printf("  handoff latency p50 %lld  p99 %lld  max %lld ns\n",
+                    static_cast<long long>(pipe.handoff.percentile(0.50)),
+                    static_cast<long long>(pipe.handoff.percentile(0.99)),
+                    static_cast<long long>(pipe.handoff.max()));
+    }
+    std::printf("  book identical to the single-threaded decode: %s\n",
+                matched ? "yes" : "NO");
 }
 
 void print_report(const Options& opts, const RunStats& stats,
@@ -456,11 +564,71 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Optional fourth pass: the same work split across a reader thread and a
+    // decoder thread, to see what the handoff costs and whether the answer
+    // changes. It should not change.
+    const bool any_pipeline = opts.threaded || opts.batch > 0 || opts.shards > 0;
+    PipelineStats pipe;
+    ShardedStats sharded;
+    bool pipeline_matched = false;
+
+    // One lambda so the throughput run and the single-pass equivalence run
+    // cannot drift apart. --shards wins over --batch, which wins over the
+    // one-per-handoff baseline.
+    auto replay = [&](int passes, bool handoff, BookManager& into) {
+        if (opts.shards > 0) {
+            ShardedStats s = run_sharded_replay(segments, passes, opts.shards,
+                                                opts.ring, handoff, into);
+            if (handoff) sharded = s;
+            return s.total;
+        }
+        if (opts.batch > 0) {
+            return run_batched_replay(segments, passes, opts.ring, opts.batch,
+                                      handoff, into);
+        }
+        return run_threaded_replay(segments, passes, opts.ring, handoff, into);
+    };
+
+    if (any_pipeline) {
+        // Throughput with the handoff timestamps OFF. Stamping every batch
+        // costs enough to swallow the speedup: measuring it that way reported
+        // 1.2x where the uninstrumented run gives well over 2x. Same trap as
+        // the per-message latency above, one layer up.
+        BookManager scratch;
+        pipe = replay(opts.repeat, /*handoff=*/false, scratch);
+
+        // Handoff distribution in its own single pass, instrumented.
+        {
+            BookManager timed;
+            PipelineStats stamped = replay(1, /*handoff=*/true, timed);
+            pipe.handoff.merge(stamped.handoff);
+        }
+
+        // The equivalence check has to replay the capture exactly once, because
+        // `books` above was built in one pass. Comparing a repeated threaded
+        // book against a single-pass reference would fail for the same reason
+        // --repeat corrupts the correctness counters.
+        if (opts.repeat == 1) {
+            pipeline_matched = books_match(books, scratch);
+        } else {
+            BookManager once;
+            replay(1, /*handoff=*/false, once);
+            pipeline_matched = books_match(books, once);
+        }
+    }
+
     if (opts.json) {
         print_json(opts, stats, latency, books, sequence, clock_probe);
     } else {
         print_report(opts, stats, latency, books, sequence, skipped_packets,
                      clock_probe, total_nanos);
     }
+    if (any_pipeline && !opts.json) {
+        print_pipeline(opts, pipe, pipeline_matched, stats.messages_per_second(),
+                       opts.shards > 0 ? &sharded : nullptr);
+    }
+    // A threaded run that disagrees with the single-threaded one is a bug worth
+    // a non-zero exit status, not a line of output somebody might miss.
+    if (any_pipeline && !pipeline_matched) return 3;
     return 0;
 }

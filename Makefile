@@ -6,11 +6,11 @@ CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wpedantic -Iinclude
 LDFLAGS  ?=
 
 LIB_SRCS  := src/symbol.cpp src/pcap.cpp src/iextp.cpp src/deep.cpp \
-             src/book.cpp src/stats.cpp
+             src/book.cpp src/stats.cpp src/pipeline.cpp
 MAIN_SRCS := src/main.cpp
 TEST_SRCS := tests/framework.cpp tests/test_types.cpp tests/test_pcap.cpp \
              tests/test_iextp.cpp tests/test_deep.cpp tests/test_book.cpp \
-             tests/test_stats.cpp
+             tests/test_stats.cpp tests/test_pipeline.cpp
 
 LIB_OBJS  := $(LIB_SRCS:.cpp=.o)
 MAIN_OBJS := $(MAIN_SRCS:.cpp=.o)

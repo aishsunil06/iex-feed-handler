@@ -682,3 +682,268 @@ TEST(manager_crossing_counted_per_symbol_book) {
     m.on_message(plu("MSFT", Side::Sell, 999000, 1));
     CHECK_EQ(m.crossed_books_observed(), std::uint64_t(1));
 }
+
+// BookManager::absorb, the merge step a sharded replay ends with.
+
+TEST(absorb_disjoint_moves_every_book_across) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Buy, 1000000, 100));
+    b.on_message(plu("MSFT", Side::Buy, 2000000, 200));
+    b.on_message(plu("ZVZZT", Side::Sell, 3000000, 300));
+
+    CHECK(a.absorb(b));
+    CHECK_EQ(a.symbol_count(), std::size_t(3));
+    CHECK(a.find(sym("AAPL")) != nullptr);
+    CHECK(a.find(sym("MSFT")) != nullptr);
+    CHECK(a.find(sym("ZVZZT")) != nullptr);
+}
+
+TEST(absorb_disjoint_preserves_level_detail) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Buy, 1000000, 100));
+    a.on_message(plu("AAPL", Side::Buy, 999000, 150));
+    b.on_message(plu("MSFT", Side::Buy, 2000000, 200));
+    b.on_message(plu("MSFT", Side::Sell, 2001000, 250));
+
+    CHECK(a.absorb(b));
+
+    const OrderBook* aapl = a.find(sym("AAPL"));
+    CHECK(aapl != nullptr);
+    CHECK_EQ(aapl->bid_levels(), std::size_t(2));
+    Level l;
+    CHECK(aapl->best_bid(l));
+    CHECK_EQ(l.price, Price(1000000));
+    CHECK_EQ(l.size, std::uint32_t(100));
+
+    const OrderBook* msft = a.find(sym("MSFT"));
+    CHECK(msft != nullptr);
+    CHECK_EQ(msft->bid_levels(), std::size_t(1));
+    CHECK_EQ(msft->ask_levels(), std::size_t(1));
+    CHECK(msft->best_ask(l));
+    CHECK_EQ(l.price, Price(2001000));
+    CHECK_EQ(l.size, std::uint32_t(250));
+}
+
+TEST(absorb_sums_updates_applied) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Buy, 1, 1));
+    a.on_message(plu("AAPL", Side::Sell, 2, 1));
+    b.on_message(plu("MSFT", Side::Buy, 1, 1));
+
+    CHECK(a.absorb(b));
+    CHECK_EQ(a.updates_applied(), std::uint64_t(3));
+}
+
+TEST(absorb_sums_trades_seen) {
+    BookManager a;
+    BookManager b;
+    a.on_message(trade("AAPL", 1, 1));
+    b.on_message(trade("MSFT", 1, 1));
+    b.on_message(trade("MSFT", 1, 1));
+
+    CHECK(a.absorb(b));
+    CHECK_EQ(a.trades_seen(), std::uint64_t(3));
+}
+
+TEST(absorb_sums_crossed_observed) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Sell, 1000000, 1));
+    a.on_message(plu("AAPL", Side::Buy, 1000000, 1));
+    b.on_message(plu("MSFT", Side::Sell, 1000000, 1));
+    b.on_message(plu("MSFT", Side::Buy, 1001000, 1));
+
+    CHECK_EQ(a.crossed_books_observed(), std::uint64_t(1));
+    CHECK_EQ(b.crossed_books_observed(), std::uint64_t(1));
+    CHECK(a.absorb(b));
+    CHECK_EQ(a.crossed_books_observed(), std::uint64_t(2));
+}
+
+TEST(absorb_leaves_other_empty_on_success) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Buy, 1, 1));
+    b.on_message(plu("MSFT", Side::Buy, 1, 1));
+    b.on_message(trade("MSFT", 1, 1));
+
+    CHECK(a.absorb(b));
+    CHECK_EQ(b.symbol_count(), std::size_t(0));
+    CHECK(b.symbols().empty());
+    CHECK_EQ(b.updates_applied(), std::uint64_t(0));
+    CHECK_EQ(b.trades_seen(), std::uint64_t(0));
+    CHECK_EQ(b.crossed_books_observed(), std::uint64_t(0));
+    CHECK(b.find(sym("MSFT")) == nullptr);
+}
+
+TEST(absorb_overlapping_symbol_returns_false) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Buy, 1, 1));
+    b.on_message(plu("AAPL", Side::Buy, 2, 1));
+
+    CHECK(!a.absorb(b));
+}
+
+TEST(absorb_overlapping_leaves_this_unchanged) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Buy, 1000000, 100));
+    a.on_message(trade("AAPL", 1, 1));
+    b.on_message(plu("AAPL", Side::Buy, 2000000, 200));
+    b.on_message(plu("MSFT", Side::Buy, 2000000, 200));
+
+    CHECK(!a.absorb(b));
+    CHECK_EQ(a.symbol_count(), std::size_t(1));
+    CHECK_EQ(a.updates_applied(), std::uint64_t(1));
+    CHECK_EQ(a.trades_seen(), std::uint64_t(1));
+    CHECK_EQ(a.crossed_books_observed(), std::uint64_t(0));
+    CHECK(a.find(sym("MSFT")) == nullptr);
+
+    Level l;
+    CHECK(a.find(sym("AAPL"))->best_bid(l));
+    CHECK_EQ(l.price, Price(1000000));
+    CHECK_EQ(l.size, std::uint32_t(100));
+}
+
+TEST(absorb_overlapping_leaves_other_unchanged) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("AAPL", Side::Buy, 1000000, 100));
+    b.on_message(plu("AAPL", Side::Buy, 2000000, 200));
+    b.on_message(plu("MSFT", Side::Sell, 3000000, 300));
+    b.on_message(trade("MSFT", 1, 1));
+    b.on_message(trade("MSFT", 1, 1));
+
+    CHECK(!a.absorb(b));
+    CHECK_EQ(b.symbol_count(), std::size_t(2));
+    CHECK_EQ(b.updates_applied(), std::uint64_t(2));
+    CHECK_EQ(b.trades_seen(), std::uint64_t(2));
+    CHECK_EQ(b.crossed_books_observed(), std::uint64_t(0));
+
+    Level l;
+    CHECK(b.find(sym("AAPL"))->best_bid(l));
+    CHECK_EQ(l.price, Price(2000000));
+    CHECK_EQ(l.size, std::uint32_t(200));
+    CHECK(b.find(sym("MSFT"))->best_ask(l));
+    CHECK_EQ(l.price, Price(3000000));
+    CHECK_EQ(l.size, std::uint32_t(300));
+}
+
+TEST(absorb_overlap_is_detected_when_only_one_of_many_collides) {
+    BookManager a;
+    BookManager b;
+    const char* mine[] = {"AA", "BB", "CC", "DD"};
+    for (int i = 0; i < 4; ++i) a.on_message(plu(mine[i], Side::Buy, 1, 1));
+    const char* theirs[] = {"EE", "FF", "CC", "GG"};
+    for (int i = 0; i < 4; ++i) b.on_message(plu(theirs[i], Side::Buy, 1, 1));
+
+    CHECK(!a.absorb(b));
+    CHECK_EQ(a.symbol_count(), std::size_t(4));
+    CHECK_EQ(b.symbol_count(), std::size_t(4));
+    CHECK(a.find(sym("EE")) == nullptr);
+    CHECK(a.find(sym("GG")) == nullptr);
+}
+
+TEST(absorb_empty_into_populated_is_a_noop_that_succeeds) {
+    BookManager a;
+    BookManager empty;
+    a.on_message(plu("AAPL", Side::Buy, 1000000, 100));
+    a.on_message(trade("AAPL", 1, 1));
+
+    CHECK(a.absorb(empty));
+    CHECK_EQ(a.symbol_count(), std::size_t(1));
+    CHECK_EQ(a.updates_applied(), std::uint64_t(1));
+    CHECK_EQ(a.trades_seen(), std::uint64_t(1));
+    Level l;
+    CHECK(a.find(sym("AAPL"))->best_bid(l));
+    CHECK_EQ(l.price, Price(1000000));
+}
+
+TEST(absorb_populated_into_empty_takes_everything) {
+    BookManager empty;
+    BookManager b;
+    b.on_message(plu("AAPL", Side::Buy, 1000000, 100));
+    b.on_message(plu("MSFT", Side::Sell, 2000000, 200));
+    b.on_message(trade("AAPL", 1, 7));
+
+    CHECK(empty.absorb(b));
+    CHECK_EQ(empty.symbol_count(), std::size_t(2));
+    CHECK_EQ(empty.updates_applied(), std::uint64_t(2));
+    CHECK_EQ(empty.trades_seen(), std::uint64_t(1));
+    CHECK_EQ(b.symbol_count(), std::size_t(0));
+}
+
+TEST(absorb_empty_into_empty_succeeds) {
+    BookManager a;
+    BookManager b;
+    CHECK(a.absorb(b));
+    CHECK_EQ(a.symbol_count(), std::size_t(0));
+    CHECK_EQ(b.symbol_count(), std::size_t(0));
+    CHECK_EQ(a.updates_applied(), std::uint64_t(0));
+}
+
+TEST(absorb_of_several_managers_in_sequence_accumulates) {
+    BookManager merged;
+    const char* names[] = {"AA", "BB", "CC", "DD", "EE"};
+    for (int i = 0; i < 5; ++i) {
+        BookManager part;
+        part.on_message(plu(names[i], Side::Buy, 1000000 + i, 10));
+        part.on_message(trade(names[i], 1, 1));
+        CHECK(merged.absorb(part));
+    }
+    CHECK_EQ(merged.symbol_count(), std::size_t(5));
+    CHECK_EQ(merged.updates_applied(), std::uint64_t(5));
+    CHECK_EQ(merged.trades_seen(), std::uint64_t(5));
+}
+
+TEST(absorb_result_symbols_are_still_sorted) {
+    BookManager a;
+    BookManager b;
+    a.on_message(plu("MSFT", Side::Buy, 1, 1));
+    a.on_message(plu("AAPL", Side::Buy, 1, 1));
+    b.on_message(plu("ZVZZT", Side::Buy, 1, 1));
+    b.on_message(plu("IBM", Side::Buy, 1, 1));
+
+    CHECK(a.absorb(b));
+    std::vector<Symbol> s = a.symbols();
+    CHECK_EQ(s.size(), std::size_t(4));
+    CHECK_EQ(s[0].str(), std::string("AAPL"));
+    CHECK_EQ(s[1].str(), std::string("IBM"));
+    CHECK_EQ(s[2].str(), std::string("MSFT"));
+    CHECK_EQ(s[3].str(), std::string("ZVZZT"));
+}
+
+TEST(absorb_counters_only_move_on_success) {
+    // Two attempts, the first blocked by an overlap and the second clean. Only
+    // the second one may change the totals.
+    BookManager a;
+    a.on_message(plu("AAPL", Side::Buy, 1, 1));
+
+    BookManager clash;
+    clash.on_message(plu("AAPL", Side::Buy, 2, 1));
+    CHECK(!a.absorb(clash));
+    CHECK_EQ(a.updates_applied(), std::uint64_t(1));
+
+    BookManager clean;
+    clean.on_message(plu("MSFT", Side::Buy, 2, 1));
+    CHECK(a.absorb(clean));
+    CHECK_EQ(a.updates_applied(), std::uint64_t(2));
+    CHECK_EQ(a.symbol_count(), std::size_t(2));
+}
+
+TEST(absorb_moved_book_survives_a_halt_of_the_source_symbol) {
+    // A halt clears the book in place, so a merge that copied rather than moved
+    // and kept the source alive would be caught here.
+    BookManager a;
+    BookManager b;
+    b.on_message(plu("MSFT", Side::Buy, 1000000, 100));
+    CHECK(a.absorb(b));
+    b.on_message(status("MSFT", 'H'));
+
+    const OrderBook* book = a.find(sym("MSFT"));
+    CHECK(book != nullptr);
+    CHECK_EQ(book->bid_levels(), std::size_t(1));
+}

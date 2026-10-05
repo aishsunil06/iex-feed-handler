@@ -70,6 +70,16 @@ public:
     // Trading status 'H' halts a symbol; DEEP expects the book to be emptied.
     void halt(const Symbol& symbol);
 
+    // Moves every symbol out of `other` and adds its counters to this one.
+    // `other` is left empty.
+    //
+    // For merging the per-shard books after a sharded replay, where the symbol
+    // hash guarantees no two shards hold the same symbol. If a symbol does turn
+    // up in both, that is a routing bug rather than something to reconcile, so
+    // this returns false and merges nothing rather than silently picking a
+    // winner.
+    bool absorb(BookManager& other);
+
 private:
     std::unordered_map<Symbol, OrderBook, SymbolHash> books_;
     std::uint64_t updates_applied_ = 0;
