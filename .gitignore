@@ -1,13 +1,14 @@
-# Build output
-iexfh
-iexfh.exe
-iexfh_tests
-iexfh_tests.exe
+# Build output. Anchored to the repo root, because an unanchored "iexfh" also
+# matches the include/iexfh directory and silently drops every header.
+/iexfh
+/iexfh.exe
+/iexfh_tests
+/iexfh_tests.exe
 *.o
 *.d
 
 # Generated captures. data/tiny.pcap is committed on purpose so the unit tests
 # run on a fresh clone; the big one is reproducible from tools/make_pcap.py.
-data/synthetic.pcap
-data/synthetic.json
-data/*.bench.pcap
+/data/synthetic.pcap
+/data/synthetic.json
+/data/*.bench.pcap
