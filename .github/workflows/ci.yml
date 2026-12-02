@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    # The project builds warning-clean under -Wall -Wextra -Wpedantic, so both
+    # compilers are run with warnings as errors to keep it that way.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang
+        if: matrix.compiler == 'clang++'
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Build
+        run: |
+          make -j"$(nproc)" CXX=${{ matrix.compiler }} \
+            CXXFLAGS="-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude"
+      - name: Test
+        run: ./iexfh_tests
+
+  sanitizers:
+    # A feed handler parses untrusted bytes off a wire, so the decoders are
+    # exactly where a buffer overrun or an unaligned read would live. The
+    # suite runs under AddressSanitizer and UndefinedBehaviorSanitizer with
+    # halt_on_error, so any finding fails the build rather than printing a
+    # warning nobody reads.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build instrumented
+        run: |
+          make -j"$(nproc)" \
+            CXXFLAGS="-std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Iinclude \
+                      -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            LDFLAGS="-fsanitize=address,undefined"
+      - name: Test under ASan and UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ./iexfh_tests

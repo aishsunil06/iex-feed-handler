@@ -2,6 +2,7 @@
 #include "framework.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 using namespace iexfh;
@@ -38,9 +39,14 @@ void put_symbol(Bytes& b, const char* text) {
     }
 }
 
+// IEX-TP pads short ASCII fields with spaces. The loop used to index text[i]
+// for the whole width, which reads past the terminator whenever the literal
+// is shorter than the field -- put_ascii(b, "T1", 4) read one byte off the
+// end of a 3-byte literal. Measure the string first, then pad.
 void put_ascii(Bytes& b, const char* text, std::size_t width) {
+    const std::size_t len = std::strlen(text);
     for (std::size_t i = 0; i < width; ++i) {
-        b.push_back(static_cast<std::uint8_t>(text[i] ? text[i] : ' '));
+        b.push_back(static_cast<std::uint8_t>(i < len ? text[i] : ' '));
     }
 }
 
